@@ -86,7 +86,8 @@ namespace ArmazemGratidao {
    }
    more.Click+=(sender,args)=>menu.Show(more,new Point(Math.Max(0,more.Width-menu.Width),more.Height));form.FormClosed+=(sender,args)=>menu.Dispose();
    var backSlot=new Panel{Name="pdvBackSlot",Dock=DockStyle.Left,Width=150,Margin=Padding.Empty};
-   brand.Controls.Add(title);brand.Controls.Add(more);brand.Controls.Add(backSlot);root.Controls.Add(brand,0,0);
+   var saleDate=form.CreateSaleDateButton();
+   brand.Controls.Add(title);brand.Controls.Add(saleDate);brand.Controls.Add(more);brand.Controls.Add(backSlot);root.Controls.Add(brand,0,0);
    // Faixa horizontal: produto, quantidade, unidade, cliente, total e finalizar.
    var top=new TableLayoutPanel{Name="amzgPdvSearchBar",Dock=DockStyle.Fill,ColumnCount=6,RowCount=1,Margin=new Padding(0,3,0,3),Padding=new Padding(2,2,2,2),BackColor=Pale};
    top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,28));

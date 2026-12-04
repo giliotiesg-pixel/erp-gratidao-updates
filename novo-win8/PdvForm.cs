@@ -26,6 +26,67 @@ namespace ArmazemGratidao {
   bool discountPercent=false;
   string discountReason="";
   readonly bool manualEntry;
+  DateTime? retroSaleDate;
+  bool retroSaleExactTime;
+  Button saleDateButton;
+  internal Button CreateSaleDateButton(){
+   saleDateButton=new Button{Name="amzgPdvSaleDate",Dock=DockStyle.Right,Width=224,FlatStyle=FlatStyle.Flat,Font=new Font("Segoe UI",9f,FontStyle.Bold),ForeColor=Color.White,UseVisualStyleBackColor=false};
+   saleDateButton.FlatAppearance.BorderSize=0;
+   saleDateButton.Click+=(sender,args)=>ChooseSaleDate();
+   UpdateSaleDateButton();return saleDateButton;
+  }
+  void UpdateSaleDateButton(){
+   if(saleDateButton==null||saleDateButton.IsDisposed)return;
+   saleDateButton.Text=retroSaleDate.HasValue?"Retroativa: "+retroSaleDate.Value.ToString(retroSaleExactTime?"dd/MM/yyyy HH:mm":"dd/MM/yyyy"):"Data da venda: Hoje";
+   saleDateButton.BackColor=retroSaleDate.HasValue?Color.FromArgb(180,28,45):Color.FromArgb(27,84,157);
+  }
+  void ResetSaleDate(){retroSaleDate=null;retroSaleExactTime=false;UpdateSaleDateButton();}
+  static DateTime ResolveSaleDate(DateTime now,DateTime? selected,bool exactTime){
+   if(!selected.HasValue)return now;
+   DateTime value=exactTime?selected.Value:selected.Value.Date+now.TimeOfDay;
+   if(value>now)throw new InvalidOperationException("A data ou horário da venda não pode estar no futuro.");
+   return value;
+  }
+  void ChooseSaleDate(){
+   if(manualEntry||finishingSale)return;
+   using(var dialog=new StyledDialogForm{Name="amzgPdvSaleDateDialog",Text="Data da venda",Width=510,Height=338,MinimumSize=new Size(480,315),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,BackColor=Color.FromArgb(242,247,253)}){
+    var body=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=6,Padding=new Padding(12)};
+    body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,48));body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,52));
+    foreach(int h in new[]{41,35,41,41,48})body.RowStyles.Add(new RowStyle(SizeType.Absolute,h));
+    body.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+    var header=new Label{Dock=DockStyle.Fill,Text="REGISTRAR VENDA EM OUTRA DATA",TextAlign=ContentAlignment.MiddleCenter,BackColor=Color.FromArgb(19,65,136),ForeColor=Color.White,Font=new Font("Segoe UI",11f,FontStyle.Bold)};
+    body.Controls.Add(header,0,0);body.SetColumnSpan(header,2);
+    var today=new RadioButton{Name="amzgPdvDateToday",Text="Venda de hoje (automática)",Dock=DockStyle.Fill,Checked=!retroSaleDate.HasValue};
+    var old=new RadioButton{Name="amzgPdvDateRetro",Text="Escolher outra data",Dock=DockStyle.Fill,Checked=retroSaleDate.HasValue};
+    body.Controls.Add(today,0,1);body.Controls.Add(old,1,1);
+    DateTime now=DateTime.Now,initial=retroSaleDate??now.AddDays(-1);
+    var date=new DateTimePicker{Name="amzgPdvRetroDate",Dock=DockStyle.Fill,Format=DateTimePickerFormat.Custom,CustomFormat="dd/MM/yyyy",MaxDate=now.Date,Value=initial.Date,Margin=new Padding(3,7,3,3)};
+    body.Controls.Add(new Label{Text="Data original da venda",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft},0,2);body.Controls.Add(date,1,2);
+    var exact=new CheckBox{Name="amzgPdvRetroExactTime",Text="Informar horário original",Dock=DockStyle.Fill,Checked=retroSaleExactTime};
+    var time=new DateTimePicker{Name="amzgPdvRetroTime",Dock=DockStyle.Fill,Format=DateTimePickerFormat.Custom,CustomFormat="HH:mm:ss",ShowUpDown=true,Value=initial,Margin=new Padding(3,7,3,3)};
+    body.Controls.Add(exact,0,3);body.Controls.Add(time,1,3);
+    var note=new Label{Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Color.FromArgb(20,65,130)};
+    body.Controls.Add(note,0,4);body.SetColumnSpan(note,2);
+    var cancel=new Button{Text="Cancelar",Dock=DockStyle.Fill,DialogResult=DialogResult.Cancel,Margin=new Padding(4)};
+    var save=new Button{Name="amzgPdvRetroApply",Text="Aplicar à venda atual",Dock=DockStyle.Fill,Margin=new Padding(4),BackColor=Color.FromArgb(19,80,155),ForeColor=Color.White,Font=new Font("Segoe UI",9f,FontStyle.Bold)};
+    body.Controls.Add(cancel,0,5);body.Controls.Add(save,1,5);
+    Action mode=()=>{date.Enabled=old.Checked;exact.Enabled=old.Checked;time.Enabled=old.Checked&&exact.Checked;note.Text=old.Checked?(exact.Checked?"A venda será registrada na data e hora informadas.":"Sem horário informado, será usada a hora da finalização."):"A data e hora serão obtidas automaticamente ao finalizar." ;};
+    today.CheckedChanged+=(sender,args)=>mode();old.CheckedChanged+=(sender,args)=>mode();exact.CheckedChanged+=(sender,args)=>mode();mode();
+    save.Click+=(sender,args)=>{
+     try{
+      if(today.Checked)ResetSaleDate();
+      else{
+       DateTime candidate=date.Value.Date+time.Value.TimeOfDay;
+       ResolveSaleDate(DateTime.Now,candidate,exact.Checked);
+       retroSaleDate=candidate;retroSaleExactTime=exact.Checked;UpdateSaleDateButton();
+      }
+      SaveDraft();dialog.DialogResult=DialogResult.OK;
+     }catch(Exception ex){MessageBox.Show(dialog,ex.Message,"Data inválida",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+    };
+    dialog.Controls.Add(body);dialog.AcceptButton=save;dialog.CancelButton=cancel;dialog.ShowDialog(this);
+   }
+   code.Focus();
+  }
   public bool IsManualEntry {get{return manualEntry;}}
 
   readonly DateTimePicker manualDate=new DateTimePicker {Format=DateTimePickerFormat.Custom,CustomFormat="dd/MM/yyyy HH:mm:ss",ShowUpDown=true,Width=220};
@@ -1083,6 +1144,7 @@ namespace ArmazemGratidao {
    public bool DiscountPercent {get;set;}
    public string DiscountReason {get;set;}
    public string SaleDate {get;set;}
+   public bool RetroExactTime {get;set;}
   }
   string DraftPath(){
    string key=Path.GetFullPath(db).ToUpperInvariant()+"|"+(manualEntry?"ANOTADAS":"PDV");
@@ -1114,6 +1176,7 @@ namespace ArmazemGratidao {
      DateTime restoredDate;
      if(manualEntry&&DateTime.TryParseExact(saved.SaleDate,"yyyy-MM-dd HH:mm:ss",CultureInfo.InvariantCulture,DateTimeStyles.None,out restoredDate)
       &&restoredDate>=manualDate.MinDate&&restoredDate<=manualDate.MaxDate)manualDate.Value=restoredDate;
+     if(!manualEntry&&DateTime.TryParseExact(saved.SaleDate,"yyyy-MM-dd HH:mm:ss",CultureInfo.InvariantCulture,DateTimeStyles.None,out restoredDate)&&restoredDate.Date<=DateTime.Today){retroSaleDate=restoredDate;retroSaleExactTime=saved.RetroExactTime;UpdateSaleDateButton();}
      if(cart.Count>0)MessageBox.Show("Carrinho não finalizado recuperado: "+cart.Count+" linha(s). Confira os itens antes de finalizar.",
        "Recuperação do carrinho",MessageBoxButtons.OK,MessageBoxIcon.Information);
     }
@@ -1132,7 +1195,7 @@ namespace ArmazemGratidao {
        Name=i.Name,Qty=i.Qty,Price=i.Price,Cost=i.Cost,LineDiscount=i.LineDiscount,Unit=i.Unit}).ToList(),
      Customer=customer.Text,Payment=Convert.ToString(payment.SelectedItem),Received=received.Value,
      DiscountValue=discountValue,DiscountPercent=discountPercent,DiscountReason=discountReason,
-     SaleDate=manualEntry?manualDate.Value.ToString("yyyy-MM-dd HH:mm:ss"):""
+     SaleDate=manualEntry?manualDate.Value.ToString("yyyy-MM-dd HH:mm:ss"):retroSaleDate.HasValue?retroSaleDate.Value.ToString("yyyy-MM-dd HH:mm:ss"):"",RetroExactTime=retroSaleExactTime
     };
     string path=DraftPath(),folder=Path.GetDirectoryName(path);
     Directory.CreateDirectory(folder);
@@ -1583,14 +1646,14 @@ namespace ArmazemGratidao {
   void StartNewSale(){
    if(finishingSale)return;
    if(cart.Count>0&&MessageBox.Show("Iniciar nova venda e limpar a venda em andamento? Nenhuma venda registrada será excluída.","Nova venda",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes)return;
-   cart.Clear();paymentPreselected=false;payment.SelectedIndex=0;customer.Text="Consumidor";
+   ResetSaleDate();cart.Clear();paymentPreselected=false;payment.SelectedIndex=0;customer.Text="Consumidor";
    discountMode.SelectedIndex=0;discountInput.Value=0;discountValue=0;discountPercent=false;discountReason="";
    code.Clear();qty.Value=1;ResetEntryUnit();received.Value=0;Render();code.Focus();
   }
   void ClearCart(){
    if(cart.Count==0){MessageBox.Show("O carrinho já está vazio.");return;}
    if(MessageBox.Show("Remover todos os itens desta venda em andamento? Nenhuma venda registrada será excluída.","Confirmar limpeza",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes)return;
-   cart.Clear();paymentPreselected=false;discountMode.SelectedIndex=0;discountInput.Value=0;discountValue=0;discountPercent=false;discountReason="";code.Clear();qty.Value=1;ResetEntryUnit();received.Value=0;Render();code.Focus();
+   ResetSaleDate();cart.Clear();paymentPreselected=false;discountMode.SelectedIndex=0;discountInput.Value=0;discountValue=0;discountPercent=false;discountReason="";code.Clear();qty.Value=1;ResetEntryUnit();received.Value=0;Render();code.Focus();
   }
   void RemoveSelected(){if(grid.CurrentRow==null)return;int n=grid.CurrentRow.Index;if(n>=0&&n<cart.Count){cart.RemoveAt(n);Render();}}
   static void RequireColumns(SQLiteConnection conn,string table,params string[] required) {
@@ -2226,9 +2289,14 @@ namespace ArmazemGratidao {
 
    if(discount>0)details+=Environment.NewLine+"Subtotal: R$ "+gross.ToString("N2")+" | Desconto: R$ "+discount.ToString("N2")+(string.IsNullOrWhiteSpace(discountReason)?"":" | Motivo: "+discountReason);
    if(manualEntry && manualDate.Value>DateTime.Now.AddMinutes(2)){MessageBox.Show("A data da venda anotada não pode estar no futuro.");return;}
+   if(!manualEntry&&retroSaleDate.HasValue){
+    try{ResolveSaleDate(DateTime.Now,retroSaleDate,retroSaleExactTime);}catch(Exception ex){MessageBox.Show(ex.Message,"Data da venda");return;}
+    details+=Environment.NewLine+"VENDA RETROATIVA: "+retroSaleDate.Value.ToString(retroSaleExactTime?"dd/MM/yyyy HH:mm:ss":"dd/MM/yyyy")+" (estoque baixado normalmente)";
+   }
    if(MessageBox.Show("Total: R$ "+sum.ToString("N2")+Environment.NewLine+details+Environment.NewLine+Environment.NewLine+"Confirmar finalização?","Conferir pagamento",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
    finishingSale=true;
    try {
+    string saleDate=(manualEntry?manualDate.Value:ResolveSaleDate(DateTime.Now,retroSaleDate,retroSaleExactTime)).ToString("yyyy-MM-dd HH:mm:ss");
     if(bottleCount>0)CascosForm.EnsureSaleLink(db);
     // Prepara a carteira antes da transacao; bloqueia a venda se o backup inicial falhar.
     if(method=="FIADO" || splitFiado){FiadoClientesForm.EnsureCustomerCredit(db);FiadoClientesForm.EnsureCreditLimits(db);}
@@ -2276,9 +2344,9 @@ namespace ArmazemGratidao {
      long saleId;
      using(var cmd=new SQLiteCommand("INSERT INTO sales(customer_name,payment_method,gross_total,total_cost,net_profit,profit_reserve_10,created_at) VALUES(@customer,@method,@total,@cost,@profit,@reserve,@saleDate); SELECT last_insert_rowid();",c,tx)){
       var cost=cart.Sum(i=>i.Cost*i.Qty);var profit=sum-cost;
-      cmd.Parameters.AddWithValue("@saleDate",manualEntry?manualDate.Value.ToString("yyyy-MM-dd HH:mm:ss"):DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));cmd.Parameters.AddWithValue("@customer",customerName);cmd.Parameters.AddWithValue("@method",recordedMethod);cmd.Parameters.AddWithValue("@total",sum);cmd.Parameters.AddWithValue("@cost",cost);cmd.Parameters.AddWithValue("@profit",profit);cmd.Parameters.AddWithValue("@reserve",Math.Round(profit*0.10M,2));cmd.Parameters.AddWithValue("@received",method=="DINHEIRO"?received.Value:sum);cmd.Parameters.AddWithValue("@change",method=="DINHEIRO"?received.Value-sum:0);cmd.Parameters.AddWithValue("@status",method=="FIADO"?"FIADO":"CONCLUIDA");saleId=Convert.ToInt64(cmd.ExecuteScalar());
+      cmd.Parameters.AddWithValue("@saleDate",saleDate);cmd.Parameters.AddWithValue("@customer",customerName);cmd.Parameters.AddWithValue("@method",recordedMethod);cmd.Parameters.AddWithValue("@total",sum);cmd.Parameters.AddWithValue("@cost",cost);cmd.Parameters.AddWithValue("@profit",profit);cmd.Parameters.AddWithValue("@reserve",Math.Round(profit*0.10M,2));cmd.Parameters.AddWithValue("@received",method=="DINHEIRO"?received.Value:sum);cmd.Parameters.AddWithValue("@change",method=="DINHEIRO"?received.Value-sum:0);cmd.Parameters.AddWithValue("@status",method=="FIADO"?"FIADO":"CONCLUIDA");saleId=Convert.ToInt64(cmd.ExecuteScalar());
      }
-     if(bottleCount>0)CascosForm.RecordFromSale(c,tx,saleId,customerName,bottleCount,bottlePaid,manualEntry?manualDate.Value.ToString("yyyy-MM-dd HH:mm:ss"):DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+     if(bottleCount>0)CascosForm.RecordFromSale(c,tx,saleId,customerName,bottleCount,bottlePaid,saleDate);
      // Nao consumir carteira automaticamente ao finalizar nova venda fiada.
      // O cliente decide quando usar o credito em Fiado > Pagar Fiado com credito.
      if(cart.Any(i=>i.LineDiscount>0)){
@@ -2315,9 +2383,10 @@ namespace ArmazemGratidao {
      }
      // Pagamentos recebidos na venda parcialmente fiada reduzem somente o saldo pendente.
      if(splitFiado){
-      foreach(var part in paymentParts)using(var q=new SQLiteCommand("INSERT INTO credit_payments(sale_id,amount,payment_method,paid_at,note) VALUES(@sale,@amount,@method,datetime('now','localtime'),@note)",c,tx)){
+      foreach(var part in paymentParts)using(var q=new SQLiteCommand("INSERT INTO credit_payments(sale_id,amount,payment_method,paid_at,note) VALUES(@sale,@amount,@method,@paidAt,@note)",c,tx)){
        q.Parameters.AddWithValue("@sale",saleId);q.Parameters.AddWithValue("@amount",part.Value);
-       q.Parameters.AddWithValue("@method",part.Key);q.Parameters.AddWithValue("@note","Pagamento inicial de venda dividida com Fiado");
+       q.Parameters.AddWithValue("@method",part.Key);q.Parameters.AddWithValue("@paidAt",saleDate);
+       q.Parameters.AddWithValue("@note","Pagamento inicial de venda dividida com Fiado");
        if(q.ExecuteNonQuery()!=1)throw new Exception("Falha ao registrar pagamento inicial do Fiado.");
       }
      }
@@ -2349,7 +2418,7 @@ namespace ArmazemGratidao {
       var salesWindow=window as ConsultaForm;
       if(salesWindow!=null)try{salesWindow.RefreshAfterRecordedSale();}catch(Exception ex){System.Diagnostics.Debug.WriteLine("Atualização de Vendas: "+ex.Message);}
      }
-     cart.Clear();discountMode.SelectedIndex=0;discountInput.Value=0;discountValue=0;discountPercent=false;discountReason="";received.Value=0;customer.Text="Consumidor";Render();code.Focus();
+     ResetSaleDate();cart.Clear();discountMode.SelectedIndex=0;discountInput.Value=0;discountValue=0;discountPercent=false;discountReason="";received.Value=0;customer.Text="Consumidor";Render();code.Focus();
      lastReceiptSaleId=saleId;lastReceiptClient=customerName;lastReceiptTotal=sum;
      OfferSaleReceipt(saleId,customerName,sum);
     }

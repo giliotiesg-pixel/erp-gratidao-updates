@@ -115,6 +115,27 @@ try{
  $finish=& $find 'amzgPdvFinish'
  $total=& $find 'amzgPdvTotal'
  $other=& $find 'amzgPdvMoreOptions'
+ $saleDate=& $find 'amzgPdvSaleDate'
+ if(!$saleDate.Visible -or $saleDate.Parent -ne $brand -or $saleDate.Text -notlike '*Hoje*'){throw 'Data automatica do PDV ausente.'}
+ $resolve=$pdvType.GetMethod('ResolveSaleDate',$binding)
+ if(!$resolve){throw 'Resolucao da data da venda ausente.'}
+ $now=[DateTime]::new(2026,12,4,18,47,32)
+ $old=[DateTime]::new(2026,11,20,10,25,17)
+ $normal=$resolve.Invoke($null,[object[]]@($now,$null,$false))
+ $dateOnly=$resolve.Invoke($null,[object[]]@($now,$old,$false))
+ $dateTime=$resolve.Invoke($null,[object[]]@($now,$old,$true))
+ if($normal -ne $now -or $dateOnly -ne $old.Date.Add($now.TimeOfDay) -or $dateTime -ne $old){throw 'Data normal ou retroativa incorreta.'}
+ $futureRejected=$false
+ try{$null=$resolve.Invoke($null,[object[]]@($now,$now.AddDays(1),$false))}catch{$futureRejected=$true}
+ if(!$futureRejected){throw 'Data futura foi aceita.'}
+ $dateField=$pdvType.GetField('retroSaleDate',$private)
+ $exactField=$pdvType.GetField('retroSaleExactTime',$private)
+ $dateField.SetValue($pdv,$old);$exactField.SetValue($pdv,$true)
+ $pdvType.GetMethod('UpdateSaleDateButton',$private).Invoke($pdv,$null)|Out-Null
+ if($saleDate.Text -notlike '*20/11/2026*'){throw 'Indicador retroativo ausente.'}
+ $pdvType.GetMethod('ResetSaleDate',$private).Invoke($pdv,$null)|Out-Null
+ if($null -ne $dateField.GetValue($pdv) -or $saleDate.Text -notlike '*Hoje*'){throw 'Data retroativa nao foi limpa.'}
+ Write-Host 'PDV DATA OK: hoje, data isolada, horario original, futuro bloqueado e retorno automatico.'
  $fiado=& $find 'amzgPdvFiado'
  if($fiado.Visible){throw 'Fiado deve ficar oculto no menu'}
  if(!$mainType.GetMethod('OpenFiadoFromPdv')){throw 'Navegacao Fiado ausente'}
