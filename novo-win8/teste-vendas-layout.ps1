@@ -80,13 +80,22 @@ try{
  $layout=$form.Controls.Find('amzgSalesLayout',$true)[0]
  if($left.Width -lt ($layout.ClientSize.Width-40)){throw 'Lista nao ocupa largura total.'}
  $visible=@($grid.Columns | Where-Object {$_.Visible})
- if($visible.Count -ne 5){throw 'Colunas de venda ausentes.'}
+ if($visible.Count -ne 6 -or $grid.Columns['amzgSaleChecked'].ReadOnly -or $grid.Columns['amzgSaleChecked'].DisplayIndex -ne 0){throw 'Coluna de selecao ausente ou bloqueada.'}
+ foreach($column in $grid.Columns){if($column.Name -ne 'amzgSaleChecked' -and !$column.ReadOnly){throw 'Coluna de dados editavel indevidamente.'}}
+ $all=$form.Controls.Find('amzgSalesSelectAll',$true)[0]
+ $clear=$form.Controls.Find('amzgSalesClearSelection',$true)[0]
+ $batch=$form.Controls.Find('amzgSalesBatchDate',$true)[0]
+ if(!$all -or !$clear -or !$batch -or $batch.Enabled){throw 'Selecao inicial invalida.'}
+ $all.PerformClick()
+ if(@($grid.Rows | Where-Object {$_.Cells['amzgSaleChecked'].Value -eq $true}).Count -ne 2 -or !$batch.Enabled){throw 'Marcar todas nao funcionou.'}
+ $clear.PerformClick()
+ if(@($grid.Rows | Where-Object {$_.Cells['amzgSaleChecked'].Value -eq $true}).Count -ne 0 -or $batch.Enabled){throw 'Desmarcar todas nao funcionou.'}
  $flags=[Reflection.BindingFlags]::NonPublic -bor [Reflection.BindingFlags]::Instance
  $form.Controls.Find('amzgSalesPrevious',$true)[0].PerformClick()
  [Windows.Forms.Application]::DoEvents()
  # A data e hora mandam na ordenacao, nao o numero de insercao.
  # Descobrir o campo de ordem pelo DisplayIndex; PowerShell 5.1 usa ANSI.
- $seqCol=@($grid.Columns | Where-Object {$_.Visible -and $_.DisplayIndex -eq 0})[0]
+ $seqCol=@($grid.Columns | Where-Object {$_.Visible -and $_.DisplayIndex -eq 1})[0]
  if($null -eq $seqCol -or $grid.Rows.Count -ne 4 -or
     [long]$grid.Rows[0].Cells['venda'].Value -ne 1925 -or
     [long]$grid.Rows[3].Cells['venda'].Value -ne 1921 -or
@@ -188,6 +197,37 @@ try{
  if((Get-Item -LiteralPath $preview).Length -lt 15000){
   throw 'Captura do modulo de Vendas incompleta.'
  }
+ # Teste financeiro em banco descartavel: lote, data isolada, hora isolada e rollback.
+ $apply=$salesType.GetMethod('ApplyBulkSaleDate',$flags)
+ if(!$apply){throw 'Rotina de lote ausente.'}
+ $today=[DateTime]::Today.ToString('yyyy-MM-dd')
+ $dest=[DateTime]::Today.AddDays(-10)
+ $ids=[long[]]@(1924,1923)
+ $old=[string[]]@("$today 20:55:02","$today 20:21:45")
+ $result=$apply.Invoke($form,[object[]]@($ids,$old,$dest,[TimeSpan]::Zero,$true,$false))
+ if($result -ne 2){throw 'Lote de data nao corrigiu duas vendas.'}
+ $newDay=$dest.ToString('yyyy-MM-dd')
+ $after=[string[]]@("$newDay 20:55:02","$newDay 20:21:45")
+ $failed=$false
+ try{$null=$apply.Invoke($form,[object[]]@($ids,[string[]]@($after[0],"1900-01-01 00:00:00"),$dest,[TimeSpan]::FromHours(8),$false,$true))}catch{$failed=$true}
+ if(!$failed){throw 'Lote obsoleto deveria ser rejeitado.'}
+ $result=$apply.Invoke($form,[object[]]@([long[]]@(1924),[string[]]@($after[0]),$dest,[TimeSpan]::FromHours(9),$false,$true))
+ if($result -ne 1){throw 'Correcao isolada de horario falhou.'}
+ $verify=@'
+import sys,sqlite3
+db=sqlite3.connect(sys.argv[1])
+day=sys.argv[2]
+assert db.execute("select id,created_at,gross_total from sales where id in (1923,1924) order by id").fetchall()==[(1923,day+" 20:21:45",31.48),(1924,day+" 09:00:00",56.24)]
+assert db.execute("select count(*) from sales_edit_audit where action='ALTERAR_DATA_HORA_LOTE'").fetchone()[0]==3
+assert db.execute("select count(*) from sale_items").fetchone()[0]==3
+assert db.execute("select count(*) from sales").fetchone()[0]==6
+'@
+ $verifyFile=Join-Path $folder 'verificar-data-lote.py'
+ [IO.File]::WriteAllText($verifyFile,$verify,(New-Object System.Text.UTF8Encoding($false)))
+ python $verifyFile $db $newDay
+ if($LASTEXITCODE -ne 0){throw 'Lote modificou dados inesperados.'}
+ if(@(Get-ChildItem $folder -Filter 'teste-vendas-descartavel.db.antes-correcao-lote-*.db').Count -lt 2){throw 'Backup de lote ausente.'}
+ Write-Host 'LOTE OK: data, hora, backup, auditoria e rollback.'
  Write-Host "VENDAS OK: lista integral, cinco colunas, detalhes em janela separada, retorno superior e filtros preservados."
  Write-Host "PREVIA MODULO VENDAS: $preview"
 }finally{

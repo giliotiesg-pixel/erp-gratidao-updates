@@ -37,6 +37,9 @@ bool previous=false;bool selectedDate=false;bool selectedMonth=false;
   readonly Color salesBlue=Color.FromArgb(18,70,153);
   readonly Color salesLight=Color.FromArgb(242,247,253);
   long? detailSaleId;long detailItemId;Form detailOwner;bool detailOpen;
+  const string BulkCheckColumn="amzgSaleChecked";
+  bool changingChecks=false,bulkDateOpen=false;
+  Label bulkSelectionCount;Button bulkDateButton,bulkSelectAll,bulkClear;
 
   // Estilo nativo, leve e compacto: preserva as funcoes dos controles.
   static void SalesRound(Control control,int radius){
@@ -327,7 +330,26 @@ bool previous=false;bool selectedDate=false;bool selectedMonth=false;
    var left=new Panel{Name="amzgSalesListPanel",Dock=DockStyle.Fill,Margin=new Padding(0,5,0,4),BackColor=Color.White,Padding=new Padding(2)};
    var leftHeader=new Label{Name="amzgSalesListTitle",Dock=DockStyle.Top,Height=35,BackColor=Color.FromArgb(7,43,98),ForeColor=Color.White,Font=new Font("Segoe UI",12f,FontStyle.Bold),TextAlign=ContentAlignment.MiddleLeft,Text="  LISTA DE VENDAS"};
    var instruction=new Label{Name="amzgSalesDoubleClickHint",Dock=DockStyle.Bottom,Height=30,Text="Duplo clique em qualquer venda para abrir os detalhes.",TextAlign=ContentAlignment.MiddleCenter,Font=new Font("Segoe UI",9f,FontStyle.Bold),ForeColor=Color.FromArgb(22,58,121),BackColor=Color.FromArgb(225,238,253)};
-   left.Controls.Add(master);left.Controls.Add(instruction);left.Controls.Add(leftHeader);
+   var batchBar=new TableLayoutPanel{Name="amzgSalesBatchBar",Dock=DockStyle.Top,Height=39,ColumnCount=4,RowCount=1,Padding=new Padding(3),BackColor=Color.FromArgb(232,241,253)};
+   foreach(float w in new float[]{22,22,22,34})batchBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,w));
+   batchBar.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+   bulkSelectAll=SalesButton("amzgSalesSelectAll","Marcar todas",salesBlue);
+   bulkClear=SalesButton("amzgSalesClearSelection","Desmarcar todas",salesBlue);
+   bulkDateButton=SalesButton("amzgSalesBatchDate","Alterar data / hora das marcadas",Color.FromArgb(185,30,45));
+   bulkSelectionCount=new Label{Name="amzgSalesBatchCount",Text="0 selecionadas",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,ForeColor=Color.FromArgb(16,49,106),Font=new Font("Segoe UI",9f,FontStyle.Bold)};
+   foreach(var b in new[]{bulkSelectAll,bulkClear,bulkDateButton})b.Margin=new Padding(2,1,2,1);
+   bulkSelectAll.Click+=(sender,args)=>SetAllSaleChecks(true);
+   bulkClear.Click+=(sender,args)=>SetAllSaleChecks(false);
+   bulkDateButton.Click+=(sender,args)=>EditCheckedSaleDates();
+   batchBar.Controls.Add(bulkSelectAll,0,0);batchBar.Controls.Add(bulkClear,1,0);batchBar.Controls.Add(bulkSelectionCount,2,0);batchBar.Controls.Add(bulkDateButton,3,0);
+   master.CurrentCellDirtyStateChanged+=(sender,args)=>{
+    if(master.IsCurrentCellDirty&&master.CurrentCell!=null&&master.CurrentCell.OwningColumn.Name==BulkCheckColumn)
+     master.CommitEdit(DataGridViewDataErrorContexts.Commit);
+   };
+   master.CellValueChanged+=(sender,args)=>{
+    if(!loadingMaster&&!changingChecks&&args.RowIndex>=0&&args.ColumnIndex>=0&&master.Columns[args.ColumnIndex].Name==BulkCheckColumn)RefreshBulkSelection();
+   };
+   left.Controls.Add(master);left.Controls.Add(instruction);left.Controls.Add(batchBar);left.Controls.Add(leftHeader);
    SalesRound(left,10);layout.Controls.Add(left,0,3);
    var bottom=new TableLayoutPanel{Name="amzgSalesTotalsBar",Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=new Padding(0,3,0,0),Padding=new Padding(10,3,10,3),BackColor=Color.FromArgb(7,43,98)};
    bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));
@@ -385,10 +407,10 @@ bool previous=false;bool selectedDate=false;bool selectedMonth=false;
    }else BuildSalesPage();
    master.SelectionChanged+=(sender,args)=>{if(!loadingMaster&&credit)LoadDetails();};
    master.CellDoubleClick+=(sender,args)=>{
-    if(args.RowIndex<0||loadingMaster||credit||detailOpen)return;
+    if(args.RowIndex<0||loadingMaster||credit||detailOpen||bulkDateOpen||(args.ColumnIndex>=0&&master.Columns[args.ColumnIndex].Name==BulkCheckColumn))return;
     master.CurrentCell=master.Rows[args.RowIndex].Cells["cliente"];ShowSaleItems();
    };
-   Activated+=(sender,args)=>{if(!credit&&!loadingMaster&&!detailOpen)LoadMaster();};
+   Activated+=(sender,args)=>{if(!credit&&!loadingMaster&&!detailOpen&&!bulkDateOpen&&CheckedSaleRows().Length==0)LoadMaster();};
    LoadMaster();
   }
 
@@ -639,24 +661,29 @@ bool previous=false;bool selectedDate=false;bool selectedMonth=false;
   void ConfigureSalesColumns(){
    if(credit||master.Columns.Count==0)return;
    master.AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill;
+   if(!master.Columns.Contains(BulkCheckColumn))master.Columns.Add(new DataGridViewCheckBoxColumn{Name=BulkCheckColumn,HeaderText="Sel.",Width=49,MinimumWidth=49,AutoSizeMode=DataGridViewAutoSizeColumnMode.None,SortMode=DataGridViewColumnSortMode.NotSortable,ThreeState=false,TrueValue=true,FalseValue=false});
+   master.ReadOnly=false;
    // A numeracao exibida e a ordem cronologica; a chave ID continua intacta.
-   foreach(DataGridViewColumn col in master.Columns)col.Visible=
-    col.Name=="Ordem cronológica"||col.Name=="cliente"||
-    col.Name=="data"||col.Name=="itens"||col.Name=="total";
+   foreach(DataGridViewColumn col in master.Columns){
+    col.Visible=col.Name==BulkCheckColumn||col.Name=="Ordem cronológica"||col.Name=="cliente"||col.Name=="data"||col.Name=="itens"||col.Name=="total";
+    col.ReadOnly=col.Name!=BulkCheckColumn;
+   }
+   var check=master.Columns[BulkCheckColumn];check.DisplayIndex=0;
    var number=master.Columns["Ordem cronológica"];
-   number.HeaderText="Nº Venda";number.DisplayIndex=0;number.FillWeight=74;number.MinimumWidth=73;
+   number.HeaderText="Nº Venda";number.DisplayIndex=1;number.FillWeight=74;number.MinimumWidth=73;
    var client=master.Columns["cliente"];
-   client.HeaderText="Cliente";client.DisplayIndex=2;client.FillWeight=183;client.MinimumWidth=130;
+   client.HeaderText="Cliente";client.DisplayIndex=3;client.FillWeight=183;client.MinimumWidth=130;
    var date=master.Columns["data"];
-   date.HeaderText="Data / Hora";date.DisplayIndex=1;date.FillWeight=160;date.MinimumWidth=122;
+   date.HeaderText="Data / Hora";date.DisplayIndex=2;date.FillWeight=160;date.MinimumWidth=122;
    var items=master.Columns["itens"];
-   items.HeaderText="Itens";items.DisplayIndex=3;items.FillWeight=52;items.MinimumWidth=51;
+   items.HeaderText="Itens";items.DisplayIndex=4;items.FillWeight=52;items.MinimumWidth=51;
    var total=master.Columns["total"];
-   total.HeaderText="Total (R$)";total.DisplayIndex=4;total.FillWeight=100;total.MinimumWidth=90;
+   total.HeaderText="Total (R$)";total.DisplayIndex=5;total.FillWeight=100;total.MinimumWidth=90;
    total.DefaultCellStyle.Format="N2";
    total.DefaultCellStyle.Alignment=DataGridViewContentAlignment.MiddleRight;
    number.DefaultCellStyle.Alignment=DataGridViewContentAlignment.MiddleCenter;
    items.DefaultCellStyle.Alignment=DataGridViewContentAlignment.MiddleCenter;
+   SetAllSaleChecks(false);
   }
 
   void LoadMaster(){
@@ -1094,6 +1121,128 @@ bool previous=false;bool selectedDate=false;bool selectedMonth=false;
    }catch(Exception ex){MessageBox.Show(this,ex.Message,"Correção do cliente não concluída",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
   }
 
+  // Marcacao explicita, independente da linha em foco. Nunca altera vendas ocultas pelo filtro.
+  DataGridViewRow[] CheckedSaleRows(){
+   if(credit||!master.Columns.Contains(BulkCheckColumn))return new DataGridViewRow[0];
+   return master.Rows.Cast<DataGridViewRow>().Where(r=>!r.IsNewRow&&object.Equals(r.Cells[BulkCheckColumn].Value,true)).ToArray();
+  }
+  void RefreshBulkSelection(){
+   if(bulkSelectionCount==null)return;
+   int count=CheckedSaleRows().Length;
+   bulkSelectionCount.Text=count+" selecionada"+(count==1?"":"s");
+   bulkDateButton.Enabled=count>0;bulkClear.Enabled=count>0;
+   bulkSelectAll.Enabled=master.Rows.Count>0&&count<master.Rows.Count;
+  }
+  void SetAllSaleChecks(bool value){
+   if(credit||!master.Columns.Contains(BulkCheckColumn))return;
+   if(master.IsCurrentCellInEditMode)master.EndEdit();
+   changingChecks=true;
+   try{foreach(DataGridViewRow r in master.Rows)if(!r.IsNewRow)r.Cells[BulkCheckColumn].Value=value;}
+   finally{changingChecks=false;RefreshBulkSelection();}
+  }
+  // Backup unico antes da escrita, transacao atomica e auditoria individual.
+  // Os IDs, itens, valores e recebimentos ficam intocados.
+  int ApplyBulkSaleDate(long[] ids,string[] originals,DateTime date,TimeSpan time,bool changeDate,bool changeTime){
+   if(ids==null||originals==null||ids.Length==0||ids.Length!=originals.Length||ids.Distinct().Count()!=ids.Length)
+    throw new InvalidOperationException("Seleção inválida de vendas.");
+   if(!changeDate&&!changeTime)throw new InvalidOperationException("Escolha data ou horário.");
+   if(changeTime&&(time<TimeSpan.Zero||time>=TimeSpan.FromDays(1)))throw new InvalidOperationException("Horário inválido.");
+   var culture=System.Globalization.CultureInfo.InvariantCulture;
+   string[] corrected=new string[ids.Length];
+   int changed=0;
+   for(int i=0;i<ids.Length;i++){
+    DateTime old;
+    if(!DateTime.TryParse(originals[i],culture,System.Globalization.DateTimeStyles.None,out old))
+     throw new InvalidOperationException("Data original inválida na venda #"+ids[i]+". Nenhuma venda alterada.");
+    if(changeDate&&!changeTime&&originals[i].Length>=19&&originals[i].Substring(0,10)==old.ToString("yyyy-MM-dd",culture))
+     corrected[i]=date.ToString("yyyy-MM-dd",culture)+originals[i].Substring(10);
+    else corrected[i]=((changeDate?date.Date:old.Date)+(changeTime?time:old.TimeOfDay)).ToString("yyyy-MM-dd HH:mm:ss",culture);
+    if(corrected[i]!=originals[i])changed++;
+   }
+   if(changed==0)return 0;
+   using(var conn=new SQLiteConnection(new SQLiteConnectionStringBuilder{DataSource=db,FailIfMissing=true}.ToString())){
+    conn.Open();
+    string backup=db+".antes-correcao-lote-"+DateTime.Now.ToString("yyyyMMdd-HHmmssfff")+"-"+Guid.NewGuid().ToString("N")+".db";
+    using(var saved=new SQLiteConnection(new SQLiteConnectionStringBuilder{DataSource=backup}.ToString())){
+     saved.Open();conn.BackupDatabase(saved,"main","main",-1,null,0);
+    }
+    using(var tx=conn.BeginTransaction()){
+     for(int i=0;i<ids.Length;i++){
+      using(var check=new SQLiteCommand("SELECT created_at FROM sales WHERE id=@id",conn,tx)){
+       check.Parameters.AddWithValue("@id",ids[i]);
+       var current=check.ExecuteScalar();
+       if(current==null||current==DBNull.Value||Convert.ToString(current)!=originals[i])
+        throw new InvalidOperationException("Uma venda mudou desde a seleção. Nenhuma correção do lote foi gravada.");
+      }
+      if(corrected[i]==originals[i])continue;
+      using(var cmd=new SQLiteCommand("UPDATE sales SET created_at=@after WHERE id=@id AND created_at=@before",conn,tx)){
+       cmd.Parameters.AddWithValue("@after",corrected[i]);cmd.Parameters.AddWithValue("@id",ids[i]);cmd.Parameters.AddWithValue("@before",originals[i]);
+       if(cmd.ExecuteNonQuery()!=1)throw new InvalidOperationException("Venda não atualizada; lote cancelado.");
+      }
+      WriteAudit(conn,tx,ids[i],"ALTERAR_DATA_HORA_LOTE",originals[i],corrected[i]);
+     }
+     tx.Commit();
+    }
+   }
+   return changed;
+  }
+  void EditCheckedSaleDates(){
+   if(credit||bulkDateOpen)return;
+   master.EndEdit();
+   var rows=CheckedSaleRows();
+   if(rows.Length==0){MessageBox.Show(this,"Marque uma ou mais vendas.","Vendas");return;}
+   long[] ids=rows.Select(r=>Convert.ToInt64(r.Cells["venda"].Value)).ToArray();
+   string[] originals=rows.Select(r=>Convert.ToString(r.Cells["data"].Value)).ToArray();
+   DateTime initial;
+   if(!DateTime.TryParse(originals[0],out initial)){MessageBox.Show(this,"Data original inválida.","Vendas");return;}
+   bulkDateOpen=true;
+   try{
+    using(var dialog=new StyledDialogForm{Name="amzgSalesBulkDateDialog",Text="Corrigir data e hora em lote",Width=600,Height=365,MinimumSize=new Size(500,330),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,BackColor=Color.FromArgb(241,247,253)}){
+     var body=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=6,Padding=new Padding(12)};
+     body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,48));body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,52));
+     foreach(int h in new[]{43,35,43,43,59})body.RowStyles.Add(new RowStyle(SizeType.Absolute,h));
+     body.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+     var title=new Label{Text=ids.Length+" venda(s) selecionada(s)",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,BackColor=salesBlue,ForeColor=Color.White,Font=new Font("Segoe UI",14f,FontStyle.Bold)};
+     body.Controls.Add(title,0,0);body.SetColumnSpan(title,2);
+     var intro=new Label{Text="Escolha o que deseja corrigir:",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,Font=new Font("Segoe UI",10f,FontStyle.Bold)};
+     body.Controls.Add(intro,0,1);body.SetColumnSpan(intro,2);
+     var dateCheck=new CheckBox{Name="amzgBulkChangeDate",Text="Alterar data",Checked=true,Dock=DockStyle.Fill,Font=new Font("Segoe UI",10f,FontStyle.Bold)};
+     var timeCheck=new CheckBox{Name="amzgBulkChangeTime",Text="Alterar horário",Checked=false,Dock=DockStyle.Fill,Font=new Font("Segoe UI",10f,FontStyle.Bold)};
+     var datePicker=new DateTimePicker{Name="amzgBulkDate",Format=DateTimePickerFormat.Custom,CustomFormat="dd/MM/yyyy",Value=initial,Dock=DockStyle.Fill,Margin=new Padding(3,7,3,3)};
+     var timePicker=new DateTimePicker{Name="amzgBulkTime",Format=DateTimePickerFormat.Custom,CustomFormat="HH:mm:ss",ShowUpDown=true,Value=initial,Enabled=false,Dock=DockStyle.Fill,Margin=new Padding(3,7,3,3)};
+     body.Controls.Add(dateCheck,0,2);body.Controls.Add(datePicker,1,2);
+     body.Controls.Add(timeCheck,0,3);body.Controls.Add(timePicker,1,3);
+     var note=new Label{Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Color.FromArgb(19,65,126),Font=new Font("Segoe UI",9f)};
+     body.Controls.Add(note,0,4);body.SetColumnSpan(note,2);
+     var save=SalesButton("amzgBulkSave","Aplicar nas selecionadas",Color.FromArgb(15,118,65));
+     var cancel=SalesButton("amzgBulkCancel","Cancelar",Color.FromArgb(185,30,45));cancel.DialogResult=DialogResult.Cancel;
+     save.Margin=new Padding(3);cancel.Margin=new Padding(3);
+     body.Controls.Add(cancel,0,5);body.Controls.Add(save,1,5);
+     Action mode=()=>{
+      datePicker.Enabled=dateCheck.Checked;timePicker.Enabled=timeCheck.Checked;save.Enabled=dateCheck.Checked||timeCheck.Checked;
+      note.Text=timeCheck.Checked?(dateCheck.Checked?"Todas receberão a mesma data e hora.":"Somente o horário será igualado; as datas originais serão preservadas."):"Somente a data será alterada; cada venda mantém seu horário original.";
+     };
+     dateCheck.CheckedChanged+=(sender,args)=>mode();timeCheck.CheckedChanged+=(sender,args)=>mode();mode();
+     save.Click+=(sender,args)=>{
+      if(MessageBox.Show(dialog,"Confirmar a correção de "+ids.Length+" venda(s)?"+Environment.NewLine+
+       (dateCheck.Checked?"Nova data: "+datePicker.Value.ToString("dd/MM/yyyy"): "Datas originais preservadas")+Environment.NewLine+
+       (timeCheck.Checked?"Novo horário: "+timePicker.Value.ToString("HH:mm:ss"):"Horários originais preservados")+Environment.NewLine+
+       "Será criado um backup antes da alteração. Os itens e pagamentos não serão modificados.","Confirmar correção em lote",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+      try{
+       int count=ApplyBulkSaleDate(ids,originals,datePicker.Value,timePicker.Value.TimeOfDay,dateCheck.Checked,timeCheck.Checked);
+       if(dateCheck.Checked){
+        loadingMaster=true;
+        try{previous=false;selectedRange=false;selectedMonth=false;selectedDate=true;dateFilter.Value=datePicker.Value.Date;rangeEnd.Value=datePicker.Value.Date;saleSearch.Clear();}finally{loadingMaster=false;}
+       }
+       LoadMaster();
+       MessageBox.Show(dialog,count+" venda(s) atualizada(s). Totais e ordem cronológica recalculados.","Correção concluída",MessageBoxButtons.OK,MessageBoxIcon.Information);
+       dialog.DialogResult=DialogResult.OK;
+      }catch(Exception ex){MessageBox.Show(dialog,ex.Message,"Correção não concluída",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+     };
+     dialog.Controls.Add(body);dialog.CancelButton=cancel;dialog.ShowDialog(this);
+    }
+   }finally{bulkDateOpen=false;}
+  }
   void EditSaleDate(){
    try{
     long id=SelectedSale();var dt=Query("SELECT created_at FROM sales WHERE id=@id","@id",id);
