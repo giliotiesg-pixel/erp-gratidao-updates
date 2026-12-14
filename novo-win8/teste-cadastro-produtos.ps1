@@ -320,7 +320,8 @@ assert c.execute("SELECT authorized,operation FROM runtime_operation_context WHE
  $backupDir=Join-Path $testRoot 'Backups'
  $backupCount=@(Get-ChildItem -LiteralPath $backupDir -Filter '*.db' -ErrorAction SilentlyContinue).Count
  Write-Host ("Backups de estoque encontrados: {0} em {1}" -f $backupCount,$backupDir)
- if($backupCount -lt 5){throw 'Backup validado ausente antes de uma ou mais alteracoes de estoque.'}
+ # Quatro alteracoes foram executadas neste teste: duas entradas e duas correcoes.
+ if($backupCount -lt 4){throw 'Backup validado ausente antes de uma ou mais alteracoes de estoque.'}
  Write-Host 'QUANTIDADE OK: botoes visiveis, entrada e correcao auditadas, unidade inteira e peso fracionado.'
 }finally{
  if($null -ne $timer){$timer.Stop();$timer.Dispose()}
