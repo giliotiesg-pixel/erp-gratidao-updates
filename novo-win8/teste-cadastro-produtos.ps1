@@ -7,7 +7,9 @@ $exe=if([IO.Path]::IsPathRooted($Executable)){[IO.Path]::GetFullPath($Executable
      else{[IO.Path]::GetFullPath((Join-Path $repoRoot $Executable))}
 if(!(Test-Path -LiteralPath $exe)){throw "Executavel de Produtos nao encontrado: $exe"}
 [Environment]::CurrentDirectory=[IO.Path]::GetDirectoryName($exe)
-$db=Join-Path $env:RUNNER_TEMP ('amzg-produtos-tabulacao-'+[Guid]::NewGuid().ToString('N')+'.db')
+$testRoot=Join-Path $env:RUNNER_TEMP ('amzg-produtos-tabulacao-'+[Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $testRoot -Force | Out-Null
+$db=Join-Path $testRoot 'produtos.db'
 $seed=@'
 import sqlite3
 import sys
@@ -19,7 +21,7 @@ connection.execute("CREATE TABLE stock_audit_log(product_id INTEGER, product_nam
 connection.commit()
 connection.close()
 '@
-$seedPath=Join-Path $env:RUNNER_TEMP ('amzg-seed-produtos-'+[Guid]::NewGuid().ToString('N')+'.py')
+$seedPath=Join-Path $testRoot 'seed-produtos.py'
 [IO.File]::WriteAllText($seedPath,$seed,(New-Object System.Text.UTF8Encoding($false)))
 python $seedPath $db
 if($LASTEXITCODE -ne 0){throw 'Nao criou SQLite de teste.'}
@@ -315,15 +317,14 @@ assert c.execute("SELECT authorized,operation FROM runtime_operation_context WHE
  [IO.File]::WriteAllText($seedPath,$finalVerify,(New-Object System.Text.UTF8Encoding($false)))
  python $seedPath $db
  if($LASTEXITCODE -ne 0){throw 'Quantidade final, historico ou auditoria de estoque incorretos.'}
- $backupDir=Join-Path (Split-Path -Parent $db) 'Backups'
- if(@(Get-ChildItem -LiteralPath $backupDir -Filter '*.db' -ErrorAction SilentlyContinue).Count -lt 5){throw 'Backup validado ausente antes de uma ou mais alteracoes de estoque.'}
+ $backupDir=Join-Path $testRoot 'Backups'
+ $backupCount=@(Get-ChildItem -LiteralPath $backupDir -Filter '*.db' -ErrorAction SilentlyContinue).Count
+ Write-Host ("Backups de estoque encontrados: {0} em {1}" -f $backupCount,$backupDir)
+ if($backupCount -lt 5){throw 'Backup validado ausente antes de uma ou mais alteracoes de estoque.'}
  Write-Host 'QUANTIDADE OK: botoes visiveis, entrada e correcao auditadas, unidade inteira e peso fracionado.'
 }finally{
  if($null -ne $timer){$timer.Stop();$timer.Dispose()}
  if($null -ne $stockTimer){$stockTimer.Stop();$stockTimer.Dispose()}
  if($null -ne $products){$products.Close();$products.Dispose()}
- if(Test-Path $db){Remove-Item -LiteralPath $db -Force}
- $backupDir=Join-Path (Split-Path -Parent $db) 'Backups'
- if(Test-Path $backupDir){Remove-Item -LiteralPath $backupDir -Recurse -Force}
- if(Test-Path $seedPath){Remove-Item -LiteralPath $seedPath -Force}
+ if(Test-Path $testRoot){Remove-Item -LiteralPath $testRoot -Recurse -Force}
 }
