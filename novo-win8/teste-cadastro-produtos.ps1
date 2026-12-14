@@ -157,10 +157,173 @@ assert c.execute("SELECT authorized FROM runtime_operation_context WHERE id=1").
  [IO.File]::WriteAllText($seedPath,$verify,(New-Object System.Text.UTF8Encoding($false)))
  python $seedPath $db
  if($LASTEXITCODE -ne 0){throw 'Valores persistidos ou auditoria do cadastro incorretos.'}
- Write-Host 'CADASTRO OK: codigo proprio, preco manual e estoque inicial persistidos.'
+ # Os dois comandos de estoque precisam estar visiveis no modulo Produtos normal.
+ $flags=[Reflection.BindingFlags]::Instance -bor [Reflection.BindingFlags]::NonPublic
+ $load=$type.GetMethod('LoadProducts',$flags)
+ if($null -eq $load){throw 'Metodo LoadProducts ausente.'}
+ $load.Invoke($products,@())
+ [Windows.Forms.Application]::DoEvents()
+ $toolbar=@($products.Controls.Find('amzgProductsActionBar',$true))
+ $addButton=@($products.Controls.Find('amzgProductsAddQuantity',$true))
+ $correctButton=@($products.Controls.Find('amzgProductsCorrectQuantity',$true))
+ if($toolbar.Count -ne 1 -or $addButton.Count -ne 1 -or $correctButton.Count -ne 1){throw 'Barra de estoque ou botoes de QTD ausentes.'}
+ if(!$addButton[0].Visible -or !$correctButton[0].Visible -or
+    $addButton[0].Parent -ne $toolbar[0] -or $correctButton[0].Parent -ne $toolbar[0]){
+  throw 'Adicionar QTD e Corrigir QTD atual precisam ficar visiveis na barra principal.'
+ }
+ $gridField=$type.GetField('grid',$flags)
+ $grid=$gridField.GetValue($products)
+ if($grid.Rows.Count -lt 1){throw 'Produto de teste nao apareceu na lista.'}
+ $grid.CurrentCell=$grid.Rows[0].Cells['descricao']
+ # Entrada de unidade: quantidade inteira, soma ao saldo e gera backup + auditoria.
+ $script:quantityDialogSeen=$false;$script:quantityConfirmSent=$false;$script:quantityCompleted=$false
+ $script:quantityTestError=''
+ $stockTimer=New-Object System.Windows.Forms.Timer
+ $stockTimer.Interval=100
+ $stockTimer.Add_Tick({
+  try{
+   $dialogs=@([Windows.Forms.Application]::OpenForms | Where-Object {$_.Text -eq 'Adicionar QTD ao estoque'})
+   if($dialogs.Count -gt 0 -and !$script:quantityDialogSeen){
+    $script:quantityDialogSeen=$true;$dlg=$dialogs[0]
+    $q=@($dlg.Controls.Find('amzgAddQuantityValue',$true))[0]
+    $why=@($dlg.Controls.Find('amzgAddQuantityReason',$true))[0]
+    $save=@($dlg.Controls.Find('amzgAddQuantityConfirm',$true))[0]
+    if($q.DecimalPlaces -ne 0){throw 'Produto unitario aceitou casas decimais na entrada.'}
+    $q.Value=[decimal]3;$why.Text='Teste automatico de entrada'
+    $save.PerformClick()
+    $script:quantityCompleted=$true
+   }elseif($script:quantityDialogSeen -and !$script:quantityConfirmSent){
+    $script:quantityConfirmSent=$true
+    [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+   }
+  }catch{$script:quantityTestError=$_.Exception.Message}
+ })
+ $stockTimer.Start()
+ $addButton[0].PerformClick()
+ $stockTimer.Stop();$stockTimer.Dispose()
+ if($script:quantityTestError){throw $script:quantityTestError}
+ if(!$script:quantityCompleted){throw 'Entrada de QTD nao concluiu pelo botao visivel.'}
+ # Conferencia fisica permite reduzir o saldo, exige motivo e registra o ajuste.
+ $script:correctDialogSeen=$false;$script:correctDialogClosed=$false;$script:correctConfirmSent=$false
+ $script:correctTestError=''
+ $stockTimer=New-Object System.Windows.Forms.Timer
+ $stockTimer.Interval=100
+ $stockTimer.Add_Tick({
+  try{
+   $dialogs=@([Windows.Forms.Application]::OpenForms | Where-Object {$_.Text -eq 'Conferir estoque real'})
+   if($dialogs.Count -gt 0 -and !$script:correctDialogSeen){
+    $script:correctDialogSeen=$true;$dlg=$dialogs[0]
+    $q=@($dlg.Controls.Find('amzgCorrectQuantityValue',$true))[0]
+    $why=@($dlg.Controls.Find('amzgCorrectQuantityReason',$true))[0]
+    $save=@($dlg.Controls.Find('amzgCorrectQuantityConfirm',$true))[0]
+    if($q.DecimalPlaces -ne 0){throw 'Correcao de produto unitario nao usa quantidade inteira.'}
+    $q.Value=[decimal]8;$why.Text='Contagem fisica automatizada'
+    $save.PerformClick()
+    $script:correctDialogClosed=$true
+   }elseif($script:correctDialogClosed -and !$script:correctConfirmSent){
+    $script:correctConfirmSent=$true
+    [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+   }
+  }catch{$script:correctTestError=$_.Exception.Message}
+ })
+ $stockTimer.Start()
+ $correctButton[0].PerformClick()
+ $stockTimer.Stop();$stockTimer.Dispose()
+ if($script:correctTestError){throw $script:correctTestError}
+ if(!$script:correctDialogSeen -or !$script:correctConfirmSent){throw 'Correcao de QTD nao concluiu pelo botao visivel.'}
+ # Marcar o mesmo produto como vendido por peso e verificar precisao de tres casas.
+ $weightSeed=@'
+import sqlite3,sys
+c=sqlite3.connect(sys.argv[1])
+c.execute("UPDATE products SET sold_by_weight=1 WHERE name='Teste cadastro preco'")
+c.commit()
+'@
+ [IO.File]::WriteAllText($seedPath,$weightSeed,(New-Object System.Text.UTF8Encoding($false)))
+ python $seedPath $db
+ if($LASTEXITCODE -ne 0){throw 'Nao conseguiu preparar produto por peso.'}
+ [Windows.Forms.Application]::DoEvents()
+ $grid.CurrentCell=$grid.Rows[0].Cells['descricao']
+ $script:weightedDialogSeen=$false;$script:weightedConfirmSent=$false;$script:weightedCompleted=$false
+ $script:weightedTestError=''
+ $stockTimer=New-Object System.Windows.Forms.Timer
+ $stockTimer.Interval=100
+ $stockTimer.Add_Tick({
+  try{
+   $dialogs=@([Windows.Forms.Application]::OpenForms | Where-Object {$_.Text -eq 'Adicionar QTD ao estoque'})
+   if($dialogs.Count -gt 0 -and !$script:weightedDialogSeen){
+    $script:weightedDialogSeen=$true;$dlg=$dialogs[0]
+    $q=@($dlg.Controls.Find('amzgAddQuantityValue',$true))[0]
+    $why=@($dlg.Controls.Find('amzgAddQuantityReason',$true))[0]
+    $save=@($dlg.Controls.Find('amzgAddQuantityConfirm',$true))[0]
+    if($q.DecimalPlaces -ne 3){throw 'Produto por peso nao permite tres casas decimais.'}
+    $q.Value=[decimal]0.125;$why.Text='Teste automatico de entrada por peso'
+    $save.PerformClick()
+    $script:weightedCompleted=$true
+   }elseif($script:weightedDialogSeen -and !$script:weightedConfirmSent){
+    $script:weightedConfirmSent=$true
+    [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+   }
+  }catch{$script:weightedTestError=$_.Exception.Message}
+ })
+ $stockTimer.Start()
+ $addButton[0].PerformClick()
+ $stockTimer.Stop();$stockTimer.Dispose()
+ if($script:weightedTestError){throw $script:weightedTestError}
+ if(!$script:weightedCompleted){throw 'Entrada fracionada de produto por peso nao concluiu.'}
+ $script:weightedCorrectSeen=$false;$script:weightedCorrectClosed=$false;$script:weightedCorrectConfirmSent=$false
+ $script:weightedCorrectError=''
+ $stockTimer=New-Object System.Windows.Forms.Timer
+ $stockTimer.Interval=100
+ $stockTimer.Add_Tick({
+  try{
+   $dialogs=@([Windows.Forms.Application]::OpenForms | Where-Object {$_.Text -eq 'Conferir estoque real'})
+   if($dialogs.Count -gt 0 -and !$script:weightedCorrectSeen){
+    $script:weightedCorrectSeen=$true;$dlg=$dialogs[0]
+    $q=@($dlg.Controls.Find('amzgCorrectQuantityValue',$true))[0]
+    $why=@($dlg.Controls.Find('amzgCorrectQuantityReason',$true))[0]
+    $save=@($dlg.Controls.Find('amzgCorrectQuantityConfirm',$true))[0]
+    if($q.DecimalPlaces -ne 3){throw 'Correcao de produto por peso nao permite tres casas.'}
+    $q.Value=[decimal]8.250;$why.Text='Contagem fisica por peso'
+    $save.PerformClick()
+    $script:weightedCorrectClosed=$true
+   }elseif($script:weightedCorrectClosed -and !$script:weightedCorrectConfirmSent){
+    $script:weightedCorrectConfirmSent=$true
+    [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+   }
+  }catch{$script:weightedCorrectError=$_.Exception.Message}
+ })
+ $stockTimer.Start()
+ $correctButton[0].PerformClick()
+ $stockTimer.Stop();$stockTimer.Dispose()
+ if($script:weightedCorrectError){throw $script:weightedCorrectError}
+ if(!$script:weightedCorrectSeen -or !$script:weightedCorrectConfirmSent){throw 'Correcao fracionada de produto por peso nao concluiu.'}
+ $finalVerify=@'
+import sqlite3,sys
+c=sqlite3.connect(sys.argv[1])
+p=c.execute("SELECT id,stock FROM products WHERE name='Teste cadastro preco'").fetchone()
+assert p is not None and abs(p[1]-8.25)<0.000001,p
+rows=c.execute("SELECT event_type,quantity_before,quantity_after,quantity_delta FROM stock_audit_log WHERE product_id=? ORDER BY rowid",(p[0],)).fetchall()
+assert len(rows)==5,rows
+assert rows[0][0]=='ENTRADA_QTD' and tuple(rows[0][1:])==(0,10,10),rows
+assert rows[1][0]=='ENTRADA_QTD' and tuple(rows[1][1:])==(10,13,3),rows
+assert rows[2][0]=='AJUSTE_MANUAL' and tuple(rows[2][1:])==(13,8,-5),rows
+assert rows[3][0]=='ENTRADA_QTD' and abs(rows[3][1]-8)<0.000001 and abs(rows[3][2]-8.125)<0.000001 and abs(rows[3][3]-0.125)<0.000001,rows
+assert rows[4][0]=='AJUSTE_MANUAL' and abs(rows[4][1]-8.125)<0.000001 and abs(rows[4][2]-8.25)<0.000001 and abs(rows[4][3]-0.125)<0.000001,rows
+assert c.execute("SELECT COUNT(*) FROM product_quantity_movements WHERE product_id=?",(p[0],)).fetchone()[0]==3
+assert c.execute("SELECT authorized,operation FROM runtime_operation_context WHERE id=1").fetchone()==(0,'')
+'@
+ [IO.File]::WriteAllText($seedPath,$finalVerify,(New-Object System.Text.UTF8Encoding($false)))
+ python $seedPath $db
+ if($LASTEXITCODE -ne 0){throw 'Quantidade final, historico ou auditoria de estoque incorretos.'}
+ $backupDir=Join-Path (Split-Path -Parent $db) 'Backups'
+ if(@(Get-ChildItem -LiteralPath $backupDir -Filter '*.db' -ErrorAction SilentlyContinue).Count -lt 5){throw 'Backup validado ausente antes de uma ou mais alteracoes de estoque.'}
+ Write-Host 'QUANTIDADE OK: botoes visiveis, entrada e correcao auditadas, unidade inteira e peso fracionado.'
 }finally{
  if($null -ne $timer){$timer.Stop();$timer.Dispose()}
+ if($null -ne $stockTimer){$stockTimer.Stop();$stockTimer.Dispose()}
  if($null -ne $products){$products.Close();$products.Dispose()}
  if(Test-Path $db){Remove-Item -LiteralPath $db -Force}
+ $backupDir=Join-Path (Split-Path -Parent $db) 'Backups'
+ if(Test-Path $backupDir){Remove-Item -LiteralPath $backupDir -Recurse -Force}
  if(Test-Path $seedPath){Remove-Item -LiteralPath $seedPath -Force}
 }

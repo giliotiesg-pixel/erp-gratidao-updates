@@ -99,14 +99,15 @@ namespace ArmazemGratidao {
    bar.Controls.Add(fiscalResearch);
    var copyBarcode=new Button {Text="Copiar código",Width=140,Height=33};copyBarcode.Click+=(s,e)=>CopySelectedBarcode();bar.Controls.Add(copyBarcode);
    var details=new Button {Text="Detalhes do produto",Width=180,Height=33};details.Click+=(s,e)=>ShowSelectedProductDetails();bar.Controls.Add(details);
-   var addQuantity=new Button {Text="Adicionar QTD",Width=150,Height=33};addQuantity.Click+=(s,e)=>AddProductQuantity();bar.Controls.Add(addQuantity);
+   var addQuantity=new Button {Name="amzgProductsAddQuantity",Text="Adicionar QTD",Width=132,Height=33};
+   addQuantity.Click+=(s,e)=>AddProductQuantity();bar.Controls.Add(addQuantity);
+   var correctQty=new Button{Name="amzgProductsCorrectQuantity",Text="Corrigir QTD atual",Width=150,Height=33,
+    BackColor=Color.FromArgb(193,37,53),ForeColor=Color.White};
+   correctQty.Click+=(sender,args)=>CorrectCurrentQuantity();bar.Controls.Add(correctQty);
    if(rapidInventoryMode){
     var correctValues=new Button{Text="CORRIGIR QTD / CUSTO / VENDA",Width=255,Height=35,BackColor=Color.FromArgb(22,75,160),ForeColor=Color.White};
     correctValues.Click+=(sender,args)=>CorrectQuickInventoryValues();
     bar.Controls.Add(correctValues);
-    var correctQty=new Button{Text="Corrigir quantidade atual",Width=220,Height=33,BackColor=Color.FromArgb(22,75,160),ForeColor=Color.White};
-    correctQty.Click+=(sender,args)=>CorrectCurrentQuantity();
-    bar.Controls.Add(correctQty);
    }
    var history=new Button {Text="Histórico QTD",Width=150,Height=33};history.Click+=(s,e)=>ShowProductQuantityHistory();bar.Controls.Add(history);
    var exportHistory=new Button {Text="Exportar histórico QTD",Width=190,Height=33};exportHistory.Click+=(s,e)=>ExportProductQuantityHistory();bar.Controls.Add(exportHistory);
@@ -123,7 +124,7 @@ namespace ArmazemGratidao {
    var menu=new ContextMenuStrip();
    foreach(Control control in bar.Controls){
     Button action=control as Button;
-    if(action!=null && action!=previousPage && action!=nextPage && action!=addQuantity && action!=history){
+    if(action!=null && action!=previousPage && action!=nextPage && action!=addQuantity && action!=correctQty && action!=history){
      var entry=new ToolStripMenuItem(action.Text);
      entry.Click+=(s,e)=>action.PerformClick();
      menu.Items.Add(entry);
@@ -140,12 +141,18 @@ namespace ArmazemGratidao {
    var toggleMenu=new Button {Text="☰ Menu",Width=90,Height=31,BackColor=Color.FromArgb(193,37,53),ForeColor=Color.White,FlatStyle=FlatStyle.Flat};
    toggleMenu.Click+=(s,e)=>menu.Show(toggleMenu,0,toggleMenu.Height);
    searchBar.Controls.Add(toggleMenu);
-   // Botoes principais fixos, demais comandos permanecem no Menu.
+   // Ações de estoque ficam visíveis no módulo Produtos, sem depender do menu rápido.
+   bar.Controls.Remove(addQuantity);bar.Controls.Remove(correctQty);
    showList.Width=126;showList.Height=31;showList.Text="Mostrar todos";
    add.Width=145;add.Height=31;
+   addQuantity.Width=132;addQuantity.Height=31;
+   correctQty.Width=150;correctQty.Height=31;
    StyleButton(showList,Color.FromArgb(22,75,160));
    StyleButton(add,Color.FromArgb(193,37,53));
+   StyleButton(addQuantity,Color.FromArgb(20,73,158));
+   StyleButton(correctQty,Color.FromArgb(193,37,53));
    searchBar.Controls.Add(showList);searchBar.Controls.Add(add);
+   searchBar.Controls.Add(addQuantity);searchBar.Controls.Add(correctQty);
    statusFilter.Width=115;statusFilter.DropDownWidth=192;
    statusFilter.Margin=new Padding(2,2,3,0);
    searchLine.Controls.Add(statusFilter,2,0);
@@ -309,6 +316,41 @@ namespace ArmazemGratidao {
    using(var r=cmd.ExecuteReader())while(r.Read())cols.Add(Convert.ToString(r["name"]));
    return cols;
   }
+  bool IsWeightedProduct(long id){
+   using(var c=Open()){
+    var cols=ProductColumns(c);
+    string weightCol=cols.Contains("sold_by_weight")?"sold_by_weight":
+     cols.Contains("is_weighted")?"is_weighted":cols.Contains("por_peso")?"por_peso":null;
+    if(weightCol==null)return false;
+    using(var cmd=new SQLiteCommand("SELECT COALESCE(\""+weightCol+"\",0) FROM products WHERE id=@id",c)){
+     cmd.Parameters.AddWithValue("@id",id);
+     object value=cmd.ExecuteScalar();
+     if(value==null||value==DBNull.Value)return false;
+     string raw=Convert.ToString(value).Trim();
+     return raw.Length>0&&raw!="0"&&!raw.Equals("false",StringComparison.OrdinalIgnoreCase);
+    }
+   }
+  }
+  string CreateStockBackup(SQLiteConnection source,string prefix){
+   string databaseDirectory=System.IO.Path.GetDirectoryName(db);
+   if(string.IsNullOrWhiteSpace(databaseDirectory))databaseDirectory=Environment.CurrentDirectory;
+   string config=System.IO.Path.Combine(databaseDirectory,"backup-location.txt");
+   string backupDir=System.IO.File.Exists(config)?
+    System.IO.File.ReadAllText(config).Trim():System.IO.Path.Combine(databaseDirectory,"Backups");
+   if(string.IsNullOrWhiteSpace(backupDir)||!System.IO.Path.IsPathRooted(backupDir))
+    throw new Exception("Pasta de backup inválida. Estoque não alterado.");
+   System.IO.Directory.CreateDirectory(backupDir);
+   string backup=System.IO.Path.Combine(backupDir,prefix+"-"+DateTime.Now.ToString("yyyyMMdd-HHmmssfff")+"-"+Guid.NewGuid().ToString("N").Substring(0,6)+".db");
+   using(var copy=new SQLiteConnection(new SQLiteConnectionStringBuilder{DataSource=backup}.ToString())){
+    copy.Open();
+    source.BackupDatabase(copy,"main","main",-1,null,0);
+    using(var check=new SQLiteCommand("PRAGMA integrity_check",copy))
+     if(Convert.ToString(check.ExecuteScalar())!="ok")throw new Exception("Backup com falha de integridade. Estoque não alterado.");
+   }
+   if(!System.IO.File.Exists(backup)||new System.IO.FileInfo(backup).Length<=0)
+    throw new Exception("Backup vazio. Estoque não alterado.");
+   return backup;
+  }
   void ExportProductQuantityHistory(){
    if(grid.CurrentRow==null){MessageBox.Show("Selecione um produto para exportar o histórico.");return;}
    long id;
@@ -380,16 +422,19 @@ namespace ArmazemGratidao {
    long id;
    if(!long.TryParse(Convert.ToString(grid.CurrentRow.Cells["codigo_interno"].Value),out id)){MessageBox.Show("Produto inválido.");return;}
    string description=Convert.ToString(grid.CurrentRow.Cells["descricao"].Value);
+   bool byWeight=IsWeightedProduct(id);
+   string backupCreated=null;
    using(var form=new StyledDialogForm {Text="Adicionar QTD ao estoque",Width=650,Height=345,MinimumSize=new Size(600,320),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){
     var panel=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=4,Padding=new Padding(15)};
     panel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,175));panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
     var productLabel=new Label {Text=description,AutoSize=true,MaximumSize=new Size(420,75),Font=new Font("Segoe UI",11,FontStyle.Bold)};
-    var quantity=new NumericUpDown {DecimalPlaces=3,Minimum=0.001M,Maximum=10000000M,Increment=1M,Value=1M,Width=180};
-    var reason=new TextBox {Text="Entrada manual de estoque",Width=230,MaxLength=250};
+    var quantity=new NumericUpDown {Name="amzgAddQuantityValue",DecimalPlaces=byWeight?3:0,
+     Minimum=byWeight?0.001M:1M,Maximum=10000000M,Increment=byWeight?0.001M:1M,Value=1M,Width=180};
+    var reason=new TextBox {Name="amzgAddQuantityReason",Text="Entrada manual de estoque",Width=230,MaxLength=250};
     panel.Controls.Add(new Label {Text="Produto",AutoSize=true},0,0);panel.Controls.Add(productLabel,1,0);
     panel.Controls.Add(new Label {Text="QTD a somar",AutoSize=true},0,1);panel.Controls.Add(quantity,1,1);
     panel.Controls.Add(new Label {Text="Motivo",AutoSize=true},0,2);panel.Controls.Add(reason,1,2);
-    var save=new Button {Text="Confirmar entrada",Width=175,Height=38};
+    var save=new Button {Name="amzgAddQuantityConfirm",Text="Confirmar entrada",Width=175,Height=38};
     save.Click+=(s,e)=>{
      if(quantity.Value<=0){MessageBox.Show("Informe uma quantidade positiva.");return;}
      if(string.IsNullOrWhiteSpace(reason.Text)){MessageBox.Show("Informe o motivo da entrada.");return;}
@@ -403,11 +448,9 @@ namespace ArmazemGratidao {
         previous=value==DBNull.Value?0:Convert.ToDecimal(value,System.Globalization.CultureInfo.InvariantCulture);
        }
        decimal next=checked(previous+quantity.Value);
-       if(MessageBox.Show("Produto: "+description+"\nEstoque atual: "+previous.ToString("N3")+"\nEntrada: +"+quantity.Value.ToString("N3")+"\nNovo estoque: "+next.ToString("N3")+"\n\nConfirmar?","Confirmar entrada de estoque",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
-       string backup=db+".antes-entrada-qtd-"+DateTime.Now.ToString("yyyyMMdd-HHmmssfff")+".db";
-       using(var copy=new SQLiteConnection(new SQLiteConnectionStringBuilder {DataSource=backup}.ToString())){
-        copy.Open();c.BackupDatabase(copy,"main","main",-1,null,0);
-       }
+       string format=byWeight?"N3":"N0";
+       if(MessageBox.Show("Produto: "+description+"\nEstoque atual: "+previous.ToString(format)+"\nEntrada: +"+quantity.Value.ToString(format)+"\nNovo estoque: "+next.ToString(format)+"\n\nConfirmar?","Confirmar entrada de estoque",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
+       backupCreated=CreateStockBackup(c,"antes-entrada-qtd");
        using(var tx=c.BeginTransaction()){
         using(var table=new SQLiteCommand("CREATE TABLE IF NOT EXISTS product_quantity_movements (id INTEGER PRIMARY KEY AUTOINCREMENT, product_id INTEGER NOT NULL, movement_at TEXT NOT NULL, quantity_before NUMERIC NOT NULL, quantity_added NUMERIC NOT NULL, quantity_after NUMERIC NOT NULL, reason TEXT NOT NULL)",c,tx))table.ExecuteNonQuery();
         decimal current;
@@ -448,20 +491,24 @@ namespace ArmazemGratidao {
      }catch(Exception ex){MessageBox.Show(ex.Message,"Entrada de QTD não salva",MessageBoxButtons.OK,MessageBoxIcon.Error);}
     };
     panel.Controls.Add(save,1,3);StyleDialog(form,panel);form.Controls.Add(panel);
-    if(form.ShowDialog(this)==DialogResult.OK){LoadProducts();MessageBox.Show("Quantidade adicionada e movimentação registrada.");}
+    if(form.ShowDialog(this)==DialogResult.OK){LoadProducts();info.Text="Quantidade adicionada e auditada. Backup: "+System.IO.Path.GetFileName(backupCreated??"");}
    }
   }
   void AddQuantityForProduct(long id,string description,decimal suggested){
+   bool byWeight=IsWeightedProduct(id);
+   decimal minimum=byWeight?0.001M:1M;
+   decimal initial=byWeight?suggested:Math.Round(suggested,0,MidpointRounding.AwayFromZero);
+   initial=Math.Max(minimum,initial);
    using(var form=new StyledDialogForm {Text="Registrar QTD do produto",Width=460,Height=250,StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog}){
     var label=new Label {Text=description,Left=15,Top=15,Width=410,Height=45};
-    var quantity=new NumericUpDown {Left=15,Top=72,Width=180,DecimalPlaces=3,Maximum=10000000,Minimum=0.001M,Value=Math.Max(0.001M,suggested)};
+    var quantity=new NumericUpDown {Name="amzgRegisterQuantityValue",Left=15,Top=72,Width=180,DecimalPlaces=byWeight?3:0,
+     Increment=byWeight?0.001M:1M,Maximum=10000000,Minimum=minimum,Value=initial};
     var save=new Button {Text="Confirmar entrada de QTD",Left=15,Top=125,Width=225,Height=36};
     form.Controls.AddRange(new Control[]{label,quantity,save});
     save.Click+=(s,e)=>{
      try{
       using(var conn=Open(false)){
-       string backup=db+".antes-entrada-qtd-"+DateTime.Now.ToString("yyyyMMdd-HHmmssfff")+".db";
-       using(var copy=new SQLiteConnection(new SQLiteConnectionStringBuilder{DataSource=backup}.ToString())){copy.Open();conn.BackupDatabase(copy,"main","main",-1,null,0);}
+       string backup=CreateStockBackup(conn,"antes-entrada-qtd");
        using(var tx=conn.BeginTransaction()){
         decimal before;
         using(var q=new SQLiteCommand("SELECT stock FROM products WHERE id=@id",conn,tx)){q.Parameters.AddWithValue("@id",id);object val=q.ExecuteScalar();if(val==null)throw new Exception("Produto não encontrado.");before=Convert.ToDecimal(val==DBNull.Value?0:val);}
@@ -915,13 +962,14 @@ namespace ArmazemGratidao {
    }
   }
 
-  // Acesso exclusivo a partir de Vendas Anotadas: corrige o saldo real, inclusive para menos.
+  // Correção de saldo físico disponível diretamente no módulo Produtos.
   // A alteração é individual, auditada e nunca reescreve itens de vendas já registradas.
   void CorrectCurrentQuantity(){
    if(grid.CurrentRow==null||!grid.Columns.Contains("codigo_interno")){MessageBox.Show("Selecione um produto na lista.");return;}
    long id;
    if(!long.TryParse(Convert.ToString(grid.CurrentRow.Cells["codigo_interno"].Value),out id)){MessageBox.Show("Produto invalido.");return;}
    try{
+    bool byWeight=IsWeightedProduct(id);
     string product;decimal before;
     using(var conn=Open(true))
     using(var cmd=new SQLiteCommand("SELECT name,COALESCE(stock,0) FROM products WHERE id=@id",conn)){
@@ -934,30 +982,27 @@ namespace ArmazemGratidao {
     using(var dlg=new StyledDialogForm{Text="Conferir estoque real",Width=600,Height=330,MinimumSize=new Size(540,300),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false}){
      var name=new Label{Text=product+" | Atual: "+before.ToString("N3"),Left=18,Top=16,Width=535,Height=50,Font=new Font("Segoe UI",12,FontStyle.Bold)};
      var lbl=new Label{Text="Quantidade REAL conferida:",Left=18,Top=75,Width=250,Height=26};
-     var qty=new NumericUpDown{Left=273,Top=73,Width=250,DecimalPlaces=3,Maximum=10000000m,Minimum=0m,Value=Math.Max(0,Math.Min(10000000m,before))};
+     var qty=new NumericUpDown{Name="amzgCorrectQuantityValue",Left=273,Top=73,Width=250,
+      DecimalPlaces=byWeight?3:0,Increment=byWeight?0.001m:1m,Maximum=10000000m,Minimum=0m,
+      Value=Math.Max(0m,Math.Min(10000000m,byWeight?before:Math.Round(before,0,MidpointRounding.AwayFromZero)))};
      var why=new Label{Text="Motivo da correção:",Left=18,Top=119,Width=250,Height=25};
-     var reason=new TextBox{Left=18,Top=150,Width=505,MaxLength=250};
-     var confirm=new Button{Text="Salvar com auditoria",Left=18,Top=214,Width=245,Height=39,DialogResult=DialogResult.OK};
-     var cancel=new Button{Text="Cancelar",Left=280,Top=214,Width=243,Height=39,DialogResult=DialogResult.Cancel};
+     var reason=new TextBox{Name="amzgCorrectQuantityReason",Left=18,Top=150,Width=505,MaxLength=250};
+     var confirm=new Button{Name="amzgCorrectQuantityConfirm",Text="Salvar com auditoria",Left=18,Top=214,Width=245,Height=39};
+     var cancel=new Button{Name="amzgCorrectQuantityCancel",Text="Cancelar",Left=280,Top=214,Width=243,Height=39,DialogResult=DialogResult.Cancel};
+     confirm.Click+=(sender,args)=>{
+      if(string.IsNullOrWhiteSpace(reason.Text)){MessageBox.Show("Informe o motivo da correção de estoque.");return;}
+      dlg.DialogResult=DialogResult.OK;dlg.Close();
+     };
      dlg.Controls.AddRange(new Control[]{name,lbl,qty,why,reason,confirm,cancel});
      if(dlg.ShowDialog(this)!=DialogResult.OK)return;
      if(string.IsNullOrWhiteSpace(reason.Text)){MessageBox.Show("Informe o motivo da correção de estoque.");return;}
      decimal after=qty.Value;
      if(after==before){MessageBox.Show("A quantidade nao mudou.");return;}
-     if(MessageBox.Show("Produto: "+product+"\\nAnterior: "+before.ToString("N3")+"\\nNovo: "+after.ToString("N3")+"\\nMotivo: "+reason.Text.Trim()+"\\n\\nConfirmar alteração no estoque?","Conferir estoque",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes)return;
-     // Backup na pasta de backup que o atualizador do Armazem usa.
-     string config=System.IO.Path.Combine(System.IO.Path.GetDirectoryName(db),"backup-location.txt");
-     string backupDir=System.IO.File.Exists(config)?System.IO.File.ReadAllText(config).Trim():System.IO.Path.Combine(System.IO.Path.GetDirectoryName(db),"Backups");
-     if(string.IsNullOrWhiteSpace(backupDir)||!System.IO.Path.IsPathRooted(backupDir))throw new Exception("Pasta de backup inválida.");
-     System.IO.Directory.CreateDirectory(backupDir);
-     string backup=System.IO.Path.Combine(backupDir,"antes-corrigir-estoque-"+DateTime.Now.ToString("yyyyMMdd-HHmmssfff")+"-"+Guid.NewGuid().ToString("N").Substring(0,6)+".db");
+     string format=byWeight?"N3":"N0";
+     if(MessageBox.Show("Produto: "+product+"\nAnterior: "+before.ToString(format)+"\nNovo: "+after.ToString(format)+"\nMotivo: "+reason.Text.Trim()+"\n\nConfirmar alteração no estoque?","Conferir estoque",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes)return;
+     string backup;
      using(var conn=Open(false)){
-      using(var copy=new SQLiteConnection(new SQLiteConnectionStringBuilder{DataSource=backup}.ToString())){
-       copy.Open();conn.BackupDatabase(copy,"main","main",-1,null,0);
-       using(var check=new SQLiteCommand("PRAGMA integrity_check",copy))
-        if(Convert.ToString(check.ExecuteScalar())!="ok")throw new Exception("Backup com falha de integridade. Estoque nao alterado.");
-      }
-      if(new System.IO.FileInfo(backup).Length<=0)throw new Exception("Backup vazio. Estoque nao alterado.");
+      backup=CreateStockBackup(conn,"antes-corrigir-estoque");
       using(var tx=conn.BeginTransaction()){
        decimal current;
        using(var check=new SQLiteCommand("SELECT COALESCE(stock,0) FROM products WHERE id=@id",conn,tx)){
@@ -992,9 +1037,9 @@ namespace ArmazemGratidao {
       }
      }
      LoadProducts();
-     MessageBox.Show("Quantidade atualizada e auditada. Backup: "+backup,"Estoque");
+     info.Text="Quantidade corrigida e auditada. Backup: "+System.IO.Path.GetFileName(backup);
     }
-   }catch(Exception ex){MessageBox.Show("Estoque nao alterado: "+ex.Message,"Lançamento rápido",MessageBoxButtons.OK,MessageBoxIcon.Error);}
+   }catch(Exception ex){MessageBox.Show("Estoque não alterado: "+ex.Message,"Produtos",MessageBoxButtons.OK,MessageBoxIcon.Error);}
   }
 
   // Calculadora independente dos valores do cadastro: nada e salvo ao calcular.
@@ -1233,8 +1278,15 @@ namespace ArmazemGratidao {
        var byWeight=new CheckBox {Text="Vendido por peso (kg)",AutoSize=true,Checked=oldWeight,Enabled=weightCol!=null};
        var price=new NumericUpDown {DecimalPlaces=2,Maximum=1000000,Value=oldPrice};
        var cost=new NumericUpDown {DecimalPlaces=2,Maximum=1000000,Value=oldCost};
-       var stock=new NumericUpDown {DecimalPlaces=3,Maximum=10000000,Value=Math.Max(0,oldStock),ReadOnly=true};
-       var addQty=new NumericUpDown {DecimalPlaces=3,Maximum=10000000,Minimum=0,Value=0};
+       var stock=new NumericUpDown {DecimalPlaces=oldWeight?3:0,Increment=oldWeight?0.001M:1M,Maximum=10000000,Value=Math.Max(0,oldWeight?oldStock:Math.Round(oldStock,0,MidpointRounding.AwayFromZero)),ReadOnly=true};
+       var addQty=new NumericUpDown {DecimalPlaces=oldWeight?3:0,Increment=oldWeight?0.001M:1M,Maximum=10000000,Minimum=0,Value=0};
+       byWeight.CheckedChanged+=(sender,args)=>{
+        decimal oldAdd=addQty.Value;
+        int places=byWeight.Checked?3:0;
+        stock.DecimalPlaces=places;stock.Increment=byWeight.Checked?0.001M:1M;
+        addQty.DecimalPlaces=places;addQty.Increment=byWeight.Checked?0.001M:1M;
+        if(!byWeight.Checked)addQty.Value=Math.Max(0m,Math.Round(oldAdd,0,MidpointRounding.AwayFromZero));
+       };
        
        Control[] fields={code,name,stock,addQty,cost,price,brand,category,expiry,byWeight};string[] labels={"Código de barras","Descrição do produto","Quantidade atual","Adicionar quantidade","Custo do produto","Preço de venda","Marca","Categoria","Validade","Tipo de venda"};
        for(int i=0;i<fields.Length;i++){panel.Controls.Add(new Label {Text=labels[i],AutoSize=true},0,i);panel.Controls.Add(fields[i],1,i);}
